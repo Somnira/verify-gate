@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Somnira/verify-gate",
+  "title": "Verify Gate",
+  "description": "Deterministic verification gate CLI and MCP/Skill server blocking test-weakening and secret leaks.",
+  "repository": {
+    "url": "https://github.com/Somnira/verify-gate",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "verify-gate",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
