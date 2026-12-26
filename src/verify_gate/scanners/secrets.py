@@ -13,6 +13,11 @@ CITATION_PREFIX = "SAST:secret-scan:"
 
 _SKIP_PREFIXES = ("docs/reports/",)
 _PROSE_EXTS = {".md", ".markdown", ".txt", ".rst", ".adoc"}
+_TEST_FILE_RE = re.compile(r"(?:^|/)tests?/.*|\.(?:test|spec)\.[^/]+$|_test\.[^/]+$|(?:^|/)test_[^/]+$", re.IGNORECASE)
+_PLACEHOLDER_RE = re.compile(
+    r"(?i)(?:changeme|placeholder|dummy|fake[_-]?|mock[_-]?|example[_-]?|sample[_-]?|"
+    r"your[_-]?(?:api[_-]?key|token|secret|password)|test[_-]?(?:key|token|secret|pass)|xxxx+|0000+)"
+)
 
 
 @dataclass(frozen=True)
@@ -135,14 +140,17 @@ class SecretScanner:
                 continue
             lines = text.splitlines()
             is_prose = ("." + rel_path.rsplit(".", 1)[-1].lower()) in _PROSE_EXTS if "." in rel_path else False
+            is_test = bool(_TEST_FILE_RE.search(rel_path.replace("\\", "/")))
             for index, line_text in enumerate(lines, start=1):
                 if not _in_hunks(spans[rel_path], index):
                     continue
                 for rule in RULES:
-                    if rule.generic and is_prose:
+                    if rule.generic and (is_prose or is_test):
                         continue
                     match = rule.pattern.search(line_text)
                     if match is None:
+                        continue
+                    if rule.generic and _PLACEHOLDER_RE.search(match.group(0)):
                         continue
                     masked = line_text.strip().replace(match.group(0), _mask(match.group(0)))
                     snippet = masked[:240]

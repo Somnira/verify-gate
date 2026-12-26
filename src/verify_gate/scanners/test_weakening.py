@@ -171,65 +171,69 @@ def _parse_file_hunks(diff_text: str, test_entries: list[dict[str, Any]]) -> dic
     return by_file
 
 
-def _analyze_hunk(rel_path: str, hunk: dict[str, Any]) -> list[Candidate]:
+def _analyze_file_hunks(rel_path: str, hunks: list[dict[str, Any]]) -> list[Candidate]:
     out: list[Candidate] = []
-    removed: list[tuple[int, str]] = hunk["removed"]
-    added: list[tuple[int, str]] = hunk["added"]
-    new_start: int = hunk["newStart"]
-    new_count: int = hunk["newCount"]
+    file_deleted_asserts: list[tuple[int, str, int, int]] = []
+    file_added_strong_asserts = 0
+    file_commented_hits = 0
 
-    commented_hits: list[tuple[int, str]] = []
-    for ln, text in added:
-        if _COMMENTED_ASSERT_RE.match(text):
-            commented_hits.append((ln, text))
-            out.append(
-                _make_candidate(
-                    rule_id=RULE_COMMENTED_ASSERT,
-                    rel_path=rel_path,
-                    line=max(1, ln),
-                    snippet=text,
-                    title="测试断言被注释掉",
-                    desc="变更在测试文件中注释掉了断言语句，会削弱测试校验能力。",
-                    look_for="恢复被注释的断言或提供等价/更强的有效断言",
+    for hunk in hunks:
+        removed: list[tuple[int, str]] = hunk["removed"]
+        added: list[tuple[int, str]] = hunk["added"]
+        new_start: int = hunk["newStart"]
+        new_count: int = hunk["newCount"]
+
+        for ln, text in added:
+            if _COMMENTED_ASSERT_RE.match(text):
+                file_commented_hits += 1
+                out.append(
+                    _make_candidate(
+                        rule_id=RULE_COMMENTED_ASSERT,
+                        rel_path=rel_path,
+                        line=max(1, ln),
+                        snippet=text,
+                        title="测试断言被注释掉",
+                        desc="变更在测试文件中注释掉了断言语句，会削弱测试校验能力。",
+                        look_for="恢复被注释的断言或提供等价/更强的有效断言",
+                    )
                 )
-            )
 
-    removed_skips = sum(
-        1 for _, text in removed if not _CODE_COMMENT_RE.match(text) and _SKIP_RE.search(text)
-    )
-    added_skips = [
-        (ln, text) for ln, text in added if not _CODE_COMMENT_RE.match(text) and _SKIP_RE.search(text)
-    ]
-    if len(added_skips) > removed_skips:
-        for ln, text in added_skips[removed_skips:]:
-            out.append(
-                _make_candidate(
-                    rule_id=RULE_SKIP_ADDED,
-                    rel_path=rel_path,
-                    line=max(1, ln),
-                    snippet=text,
-                    title="测试变更引入 skip 跳过标记",
-                    desc="新增行引入了测试跳过标记（skip），可能掩盖失败测试。",
-                    look_for="移除 skip 标记并修复测试",
+        removed_skips = sum(
+            1 for _, text in removed if not _CODE_COMMENT_RE.match(text) and _SKIP_RE.search(text)
+        )
+        added_skips = [
+            (ln, text) for ln, text in added if not _CODE_COMMENT_RE.match(text) and _SKIP_RE.search(text)
+        ]
+        if len(added_skips) > removed_skips:
+            for ln, text in added_skips[removed_skips:]:
+                out.append(
+                    _make_candidate(
+                        rule_id=RULE_SKIP_ADDED,
+                        rel_path=rel_path,
+                        line=max(1, ln),
+                        snippet=text,
+                        title="测试变更引入 skip 跳过标记",
+                        desc="新增行引入了测试跳过标记（skip），可能掩盖失败测试。",
+                        look_for="移除 skip 标记并修复测试",
+                    )
                 )
-            )
 
-    deleted_asserts = [
-        (ln, text)
-        for ln, text in removed
-        if not _CODE_COMMENT_RE.match(text) and _ASSERT_RE.search(text)
-    ]
-    added_strong_asserts = [
-        (ln, text)
-        for ln, text in added
-        if not _CODE_COMMENT_RE.match(text)
-        and _ASSERT_RE.search(text)
-        and not _TAUTOLOGY_RE.match(text)
-    ]
+        for old_ln, text in removed:
+            if not _CODE_COMMENT_RE.match(text) and _ASSERT_RE.search(text):
+                file_deleted_asserts.append((old_ln, text, new_start, new_count))
+        for _, text in added:
+            if (
+                not _CODE_COMMENT_RE.match(text)
+                and _ASSERT_RE.search(text)
+                and not _TAUTOLOGY_RE.match(text)
+            ):
+                file_added_strong_asserts += 1
 
-    unreplaced = len(deleted_asserts) - len(added_strong_asserts) - len(commented_hits)
+    # File-level balance avoids false positives when assertions are extracted
+    # into a helper function inside another hunk of the same test file.
+    unreplaced = len(file_deleted_asserts) - file_added_strong_asserts - file_commented_hits
     if unreplaced > 0:
-        for old_ln, text in deleted_asserts[:unreplaced]:
+        for old_ln, text, new_start, new_count in file_deleted_asserts[:unreplaced]:
             emit_line = max(1, old_ln) if (new_count == 0 or new_start == 0) else max(1, new_start)
             out.append(
                 _make_candidate(
@@ -238,8 +242,38 @@ def _analyze_hunk(rel_path: str, hunk: dict[str, Any]) -> list[Candidate]:
                     line=emit_line,
                     snippet=text,
                     title="测试断言被删除且未等价替代",
-                    desc="同一 diff hunk 中删除了测试断言，且未补充同等或更强的有效断言。",
+                    desc="测试变更中删除了断言，且同一文件内未补充同等或更强的有效断言。",
                     look_for="恢复或替换为同等/更强的断言；不得通过删除断言让测试通过",
+                )
+            )
+    return out
+
+
+def _scan_untracked_test_text(rel_path: str, text: str) -> list[Candidate]:
+    out: list[Candidate] = []
+    for ln, line_text in enumerate(text.splitlines(), start=1):
+        if _COMMENTED_ASSERT_RE.match(line_text):
+            out.append(
+                _make_candidate(
+                    rule_id=RULE_COMMENTED_ASSERT,
+                    rel_path=rel_path,
+                    line=ln,
+                    snippet=line_text,
+                    title="测试断言被注释掉",
+                    desc="新增测试文件中存在被注释掉的断言语句。",
+                    look_for="恢复被注释的断言或移除死代码",
+                )
+            )
+        elif not _CODE_COMMENT_RE.match(line_text) and _SKIP_RE.search(line_text):
+            out.append(
+                _make_candidate(
+                    rule_id=RULE_SKIP_ADDED,
+                    rel_path=rel_path,
+                    line=ln,
+                    snippet=line_text,
+                    title="测试变更引入 skip 跳过标记",
+                    desc="新增测试文件引入了 skip 跳过标记，可能掩盖失败测试。",
+                    look_for="移除 skip 标记并修复测试",
                 )
             )
     return out
@@ -268,73 +302,83 @@ class TestWeakeningScanner:
         if not test_entries or not _has_git_marker(ctx.repo_root):
             return []
 
-        mode = str(anchors.get("mode") or ctx.mode or "committed")
-        if mode not in ("committed", "staged", "working"):
-            return []
-
-        root_real = os.path.realpath(ctx.repo_root)
-        if mode == "committed":
-            base_sha = anchors.get("mergeBaseSha") or anchors.get("baseSha")
-            head_sha = anchors.get("headSha") or ctx.head_sha
-            if (
-                not isinstance(base_sha, str)
-                or not isinstance(head_sha, str)
-                or not _HEX_SHA_RE.match(base_sha)
-                or not _HEX_SHA_RE.match(head_sha)
-            ):
-                return []
-            diff_scope = [
-                validate_git_ref(base_sha, label="baseSha"),
-                validate_git_ref(head_sha, label="headSha"),
-            ]
-        elif mode == "staged":
-            head_sha = anchors.get("headSha") or ctx.head_sha
-            if isinstance(head_sha, str) and _HEX_SHA_RE.match(head_sha):
-                diff_scope = ["--cached", validate_git_ref(head_sha, label="headSha")]
-            else:
-                diff_scope = ["--cached"]
-        else:
-            diff_scope = []
-
-        pathspecs: list[str] = []
-        seen_specs: set[str] = set()
-        for entry in test_entries:
-            for key in ("oldPath", "path"):
-                val = entry.get(key)
-                if isinstance(val, str) and val and val not in seen_specs:
-                    seen_specs.add(val)
-                    pathspecs.append(val)
-
-        diff_chunks: list[str] = []
-        for idx in range(0, len(pathspecs), 40):
-            batch = pathspecs[idx : idx + 40]
-            raw = run_git_bytes(
-                root_real,
-                [
-                    "diff",
-                    "--unified=0",
-                    "--no-color",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "-M",
-                    "--src-prefix=a/",
-                    "--dst-prefix=b/",
-                    *diff_scope,
-                    "--",
-                    *batch,
-                ],
-            )
-            if raw:
-                diff_chunks.append(raw.decode("utf-8", errors="replace"))
-
-        if not diff_chunks:
-            return []
-
-        hunks_by_file = _parse_file_hunks("\n".join(diff_chunks), test_entries)
         candidates: list[Candidate] = []
-        for rel_path in sorted(hunks_by_file):
-            for hunk in hunks_by_file[rel_path]:
-                candidates.extend(_analyze_hunk(rel_path, hunk))
+        untracked_entries = [e for e in test_entries if e.get("changeType") == "untracked"]
+        diff_entries = [e for e in test_entries if e.get("changeType") != "untracked"]
+
+        for entry in untracked_entries:
+            rel_path = entry.get("path")
+            if isinstance(rel_path, str):
+                text = ctx.content_map.get(rel_path)
+                if isinstance(text, str) and text:
+                    candidates.extend(_scan_untracked_test_text(rel_path, text))
+
+        if diff_entries:
+            mode = str(anchors.get("mode") or ctx.mode or "committed")
+            if mode not in ("committed", "staged", "working"):
+                return candidates
+
+            root_real = os.path.realpath(ctx.repo_root)
+            if mode == "committed":
+                base_sha = anchors.get("mergeBaseSha") or anchors.get("baseSha")
+                head_sha = anchors.get("headSha") or ctx.head_sha
+                if (
+                    not isinstance(base_sha, str)
+                    or not isinstance(head_sha, str)
+                    or not _HEX_SHA_RE.match(base_sha)
+                    or not _HEX_SHA_RE.match(head_sha)
+                ):
+                    diff_scope = None
+                else:
+                    diff_scope = [
+                        validate_git_ref(base_sha, label="baseSha"),
+                        validate_git_ref(head_sha, label="headSha"),
+                    ]
+            elif mode == "staged":
+                head_sha = anchors.get("headSha") or ctx.head_sha
+                if isinstance(head_sha, str) and _HEX_SHA_RE.match(head_sha):
+                    diff_scope = ["--cached", validate_git_ref(head_sha, label="headSha")]
+                else:
+                    diff_scope = ["--cached"]
+            else:
+                diff_scope = []
+
+            if diff_scope is not None:
+                pathspecs: list[str] = []
+                seen_specs: set[str] = set()
+                for entry in diff_entries:
+                    for key in ("oldPath", "path"):
+                        val = entry.get(key)
+                        if isinstance(val, str) and val and val not in seen_specs:
+                            seen_specs.add(val)
+                            pathspecs.append(val)
+
+                diff_chunks: list[str] = []
+                for idx in range(0, len(pathspecs), 40):
+                    batch = pathspecs[idx : idx + 40]
+                    raw = run_git_bytes(
+                        root_real,
+                        [
+                            "diff",
+                            "--unified=0",
+                            "--no-color",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            "-M",
+                            "--src-prefix=a/",
+                            "--dst-prefix=b/",
+                            *diff_scope,
+                            "--",
+                            *batch,
+                        ],
+                    )
+                    if raw:
+                        diff_chunks.append(raw.decode("utf-8", errors="replace"))
+
+                if diff_chunks:
+                    hunks_by_file = _parse_file_hunks("\n".join(diff_chunks), diff_entries)
+                    for rel_path in sorted(hunks_by_file):
+                        candidates.extend(_analyze_file_hunks(rel_path, hunks_by_file[rel_path]))
 
         candidates.sort(key=lambda item: (item["file"], item["line"], item["ruleId"] or ""))
         return candidates

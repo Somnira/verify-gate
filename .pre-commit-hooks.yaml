@@ -1,0 +1,7 @@
+- id: verify-gate
+  name: verify-gate (deterministic diff check)
+  description: Block deleted test assertions, added skips, hardcoded secrets, and rule violations on staged changes.
+  entry: verify-gate review --root . --mode staged --strict
+  language: python
+  pass_filenames: false
+  always_run: true

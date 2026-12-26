@@ -87,8 +87,13 @@ def detect_stack(root: str) -> dict[str, Any]:
         evidence = os.path.relpath(py_manifests[0], root_real) if py_manifests else f"{len(py_files)} .py files"
         stacks["python"] = {"confidence": "high" if py_manifests else "medium", "evidence": evidence}
 
-    # 2. package.json ecosystems (React / Vue / Node / Agent SDKs)
+    # 2. TypeScript / JavaScript / package.json ecosystems
+    ts_configs = _find_by_name(files, ["tsconfig.json"])
+    ts_files = [p for p in files if p.endswith((".ts", ".tsx", ".mts", ".cts"))]
     pkg_files = _find_by_name(files, ["package.json"])
+    if ts_configs or ts_files:
+        evidence = os.path.relpath(ts_configs[0], root_real) if ts_configs else f"{len(ts_files)} .ts/.tsx files"
+        stacks["typescript"] = {"confidence": "high" if ts_configs else "medium", "evidence": evidence}
     for pkg_path in pkg_files:
         pkg = _parse_json_file(pkg_path)
         if not pkg:
@@ -99,6 +104,8 @@ def detect_stack(root: str) -> dict[str, Any]:
             if isinstance(val, dict):
                 deps.update(val)
         rel_pkg = os.path.relpath(pkg_path, root_real)
+        if "typescript" in deps and "typescript" not in stacks:
+            stacks["typescript"] = {"confidence": "high", "version": str(deps["typescript"]), "evidence": f"{rel_pkg}: typescript"}
         if "vue" in deps:
             ver = str(deps["vue"])
             stacks["vue3"] = {"confidence": "high", "version": ver, "evidence": f"{rel_pkg}: vue {ver}"}

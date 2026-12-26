@@ -21,6 +21,7 @@ dev = [
 ]
 
 [project.scripts]
+verify-gate = "verify_gate.cli:main"
 vgate = "verify_gate.cli:main"
 vgate-mcp = "verify_gate.mcp_server:main"
 

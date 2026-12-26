@@ -16,6 +16,8 @@ BUILTIN_RULES_DIR = str(Path(__file__).resolve().parents[1] / "rules")
 
 STACK_EXTS: dict[str, tuple[str, ...]] = {
     "springboot": (".java",),
+    "typescript": (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"),
+    "javascript": (".js", ".jsx", ".mjs", ".cjs"),
     "vue3": (".vue", ".js", ".ts", ".jsx", ".tsx"),
     "react": (".jsx", ".tsx", ".ts", ".js"),
     "mysql": (".xml", ".sql"),

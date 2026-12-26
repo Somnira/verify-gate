@@ -399,8 +399,8 @@ def collect_anchors(
             fail("RUNTIME", f"No merge base found between {validated_base_ref} and HEAD")
         diff_scope = [merge_base_sha, head_sha]
     elif mode == "staged":
-        head_sha = _resolve_commit_sha(root_real, "HEAD", label="HEAD", timeout=timeout)
-        diff_scope = ["--cached", head_sha]
+        head_sha = _try_resolve_head_sha(root_real, timeout=timeout)
+        diff_scope = ["--cached", head_sha] if head_sha else ["--cached"]
     else:
         head_sha = _try_resolve_head_sha(root_real, timeout=timeout)
         diff_scope = []
@@ -425,19 +425,10 @@ def collect_anchors(
         timeout=timeout,
     )
     raw_entries, patch_bytes = _split_raw_and_patch(root_real, diff_bytes)
-    if not raw_entries:
-        if patch_bytes.strip():
-            fail("RUNTIME", "Unexpected git diff patch output without matching raw entries")
-        return {
-            "mode": mode,
-            "baseRef": validated_base_ref,
-            "baseSha": base_sha,
-            "mergeBaseSha": merge_base_sha,
-            "headSha": head_sha,
-            "files": [],
-        }
+    sections = _parse_unified_sections(patch_bytes.decode("utf-8", errors="replace")) if raw_entries else {}
+    if not raw_entries and patch_bytes.strip():
+        fail("RUNTIME", "Unexpected git diff patch output without matching raw entries")
 
-    sections = _parse_unified_sections(patch_bytes.decode("utf-8", errors="replace"))
     files: list[dict[str, Any]] = []
     matched_headers: set[str] = set()
     for entry in raw_entries:
@@ -461,6 +452,57 @@ def collect_anchors(
     unmatched = sorted(set(sections.keys()) - matched_headers)
     if unmatched:
         fail("RUNTIME", f"Unmatched patch section(s) in git diff output: {', '.join(unmatched)}")
+
+    # In working mode, also inspect untracked non-ignored regular files so brand-new
+    # files written by AI agents cannot bypass secret/skip/rule gates.
+    if mode == "working":
+        tracked_paths = {f["path"] for f in files}
+        untracked_raw = run_git_bytes(
+            root_real,
+            ["ls-files", "--others", "--exclude-standard", "-z"],
+            timeout=timeout,
+        )
+        for token in untracked_raw.split(b"\x00"):
+            if not token:
+                continue
+            rel = _validate_relative_path(root_real, token.decode("utf-8", errors="replace"))
+            if rel in tracked_paths:
+                continue
+            disk = os.path.join(root_real, *rel.split("/"))
+            try:
+                info = os.stat(disk, follow_symlinks=False)
+                if not stat_module.S_ISREG(info.st_mode) or info.st_size > MAX_GIT_OUTPUT_BYTES:
+                    continue
+                with open(disk, "rb") as handle:
+                    raw = handle.read()
+            except OSError:
+                continue
+            if b"\x00" in raw[:4096]:
+                files.append({
+                    "path": rel,
+                    "oldPath": None,
+                    "changeType": "untracked",
+                    "addedLineCount": 0,
+                    "deletedLineCount": 0,
+                    "binary": True,
+                    "hunks": [],
+                    "rawHunks": [],
+                    "primaryAnchors": [],
+                })
+                continue
+            line_count = max(1, len(raw.decode("utf-8", errors="replace").splitlines()))
+            hunk = {"startLine": 1, "lineCount": line_count, "endLine": line_count}
+            files.append({
+                "path": rel,
+                "oldPath": None,
+                "changeType": "untracked",
+                "addedLineCount": line_count,
+                "deletedLineCount": 0,
+                "binary": False,
+                "hunks": [hunk],
+                "rawHunks": [_build_raw_hunk(0, 0, 1, line_count)],
+                "primaryAnchors": [{"side": "new", "startLine": 1, "lineCount": line_count, "endLine": line_count}],
+            })
 
     files.sort(key=lambda item: (item["path"], item["oldPath"] or ""))
     return {

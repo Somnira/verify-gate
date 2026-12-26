@@ -1,4 +1,4 @@
-"""Stateless CLI entrypoint (`vgate`) for verify-gate."""
+"""Stateless CLI entrypoint (`verify-gate` / `vgate`) for verify-gate."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from .errors import GateError
 from .runner import run_review
 from .scanners.rules import validate_rules_dir
 from .stack_detect import detect_stack
+from .verdict import render_sarif
 
 
 def _configure_stdio() -> None:
@@ -26,7 +27,7 @@ def _configure_stdio() -> None:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="vgate",
+        prog="verify-gate",
         description="Deterministic verification gate CLI for AI coding agents (stateless, read-only).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -43,10 +44,10 @@ def _build_parser() -> argparse.ArgumentParser:
         p.add_argument("--root", default=".", help="Git repository root (default: .)")
         p.add_argument("--mode", choices=("committed", "staged", "working"), default="working")
         p.add_argument("--changed", default=None, help="Base ref for committed mode (e.g. HEAD~1 or main)")
-        p.add_argument("--stack", default=None, help="Comma-separated stacks override (e.g. python,react)")
+        p.add_argument("--stack", default=None, help="Comma-separated stacks override (e.g. python,typescript)")
         p.add_argument("--rules-dir", action="append", default=[], help="External rule pack directory (repeatable)")
         p.add_argument("--no-builtin-rules", action="store_true", help="Disable built-in starter rules")
-        p.add_argument("--format", choices=("md", "json"), default="md")
+        p.add_argument("--format", choices=("md", "json", "sarif"), default="md")
         p.add_argument("--strict", action="store_true", help="Exit 1 on blockers/blocked verdict (or any high+ on scan)")
         p.add_argument("--fail-on-empty", action="store_true", help="Exit 1 if no changed files were found")
         p.add_argument("--out", default=None, help="Optional output file path")
@@ -55,7 +56,30 @@ def _build_parser() -> argparse.ArgumentParser:
     p_val.add_argument("--rules-dir", required=True, help="Rule directory to validate")
     p_val.add_argument("--format", choices=("json", "text"), default="text")
 
+    p_rules = sub.add_parser("rules", help="Manage and validate rule packs")
+    rules_sub = p_rules.add_subparsers(dest="rules_command", required=True)
+    p_rules_check = rules_sub.add_parser("check", help="Validate custom rule pack directory schema & regexes")
+    p_rules_check.add_argument("path", nargs="?", default=None, help="Rule directory path (or pass --rules-dir)")
+    p_rules_check.add_argument("--rules-dir", default=None, help="Rule directory to validate")
+    p_rules_check.add_argument("--format", choices=("json", "text"), default="text")
+
+    sub.add_parser("mcp", help="Start the stdio MCP server (alias for vgate-mcp)")
+
     return parser
+
+
+def _run_validate_rules(rules_dir: str, fmt: str) -> int:
+    res = validate_rules_dir(rules_dir)
+    if fmt == "json":
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        status = "OK" if res["valid"] else "FAILED"
+        print(f"Rules validation {status}: {res['count']} rules checked")
+        for err in res["errors"]:
+            print(f"  ERROR: {err}", file=sys.stderr)
+        for warn in res["warnings"]:
+            print(f"  WARN: {warn}", file=sys.stderr)
+    return 0 if res["valid"] else 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -64,6 +88,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     try:
+        if args.command == "mcp":
+            from .mcp_server import main as mcp_main
+
+            mcp_main()
+            return 0
+
         if args.command == "detect":
             res = detect_stack(args.root)
             if args.format == "json":
@@ -75,17 +105,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "validate-rules":
-            res = validate_rules_dir(args.rules_dir)
-            if args.format == "json":
-                print(json.dumps(res, ensure_ascii=False, indent=2))
-            else:
-                status = "OK" if res["valid"] else "FAILED"
-                print(f"Rules validation {status}: {res['count']} rules checked")
-                for err in res["errors"]:
-                    print(f"  ERROR: {err}", file=sys.stderr)
-                for warn in res["warnings"]:
-                    print(f"  WARN: {warn}", file=sys.stderr)
-            return 0 if res["valid"] else 1
+            return _run_validate_rules(args.rules_dir, args.format)
+
+        if args.command == "rules" and args.rules_command == "check":
+            target_dir = args.rules_dir or args.path
+            if not target_dir:
+                print("✖ Please pass a rule directory path or --rules-dir", file=sys.stderr)
+                return 2
+            return _run_validate_rules(target_dir, args.format)
 
         # scan / review
         if args.mode == "committed" and not args.changed:
@@ -99,7 +126,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             changed=args.changed,
             stacks=stacks,
             rules_dirs=args.rules_dir,
-            include_builtin_rules=not args.no_builtin_rules,
+            include_builtin_rules=False if args.no_builtin_rules else None,
         )
 
         if args.format == "json":
@@ -108,6 +135,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ensure_ascii=False,
                 indent=2,
             )
+        elif args.format == "sarif":
+            output = json.dumps(render_sarif(res), ensure_ascii=False, indent=2)
         else:
             output = res["report"]
 

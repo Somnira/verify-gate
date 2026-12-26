@@ -1,8 +1,10 @@
-"""In-memory MCP Python SDK v2 tests for MCPServer tools and Skills extension."""
+"""In-memory and real-subprocess stdio purity tests for MCPServer v2 + Skills."""
 
 from __future__ import annotations
 
+import json
 import subprocess
+import sys
 from pathlib import Path
 
 import anyio
@@ -60,3 +62,80 @@ def test_mcp_server_tools_and_skills_in_memory(tmp_path: Path):
             assert passed_res.structured_content["stats"]["blockers"] == 0
 
     anyio.run(_run)
+
+
+def test_mcp_stdio_stdout_only_emits_valid_jsonrpc_frames(tmp_path: Path):
+    """Spawn real mcp_server subprocess and verify every stdout line is strict JSON-RPC."""
+    repo = tmp_path / "stdio_repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Tester")
+    _git(repo, "config", "user.email", "tester@example.com")
+    (repo / "pyproject.toml").write_text("[project]\nname='stdio_repo'\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "init")
+
+    requests = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2026-07-28",
+                "capabilities": {},
+                "clientInfo": {"name": "purity-test", "version": "1.0"},
+            },
+        },
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "detect_stack", "arguments": {"root": str(repo)}},
+        },
+    ]
+    payload = "\n".join(json.dumps(req) for req in requests) + "\n"
+
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "verify_gate.mcp_server"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    lines: list[str] = []
+    try:
+        for req in requests:
+            proc.stdin.write(json.dumps(req) + "\n")
+            proc.stdin.flush()
+            if "id" in req:
+                line = proc.stdout.readline()
+                assert line, "Expected JSON-RPC response line on stdout"
+                lines.append(line)
+        proc.stdin.close()
+        rc = proc.wait(timeout=15)
+        assert rc == 0
+        # Drain any trailing stdout lines to verify zero stray non-JSON output
+        for extra in proc.stdout.read().splitlines():
+            if extra.strip():
+                lines.append(extra)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+    assert len(lines) == 3
+
+    frames = []
+    for line in lines:
+        # Must never contain stray logs, banners, or non-JSON text on stdout
+        parsed = json.loads(line)
+        assert parsed.get("jsonrpc") == "2.0"
+        frames.append(parsed)
+
+    by_id = {f["id"]: f for f in frames if "id" in f}
+    assert 1 in by_id and "result" in by_id[1]
+    assert 2 in by_id and "tools" in by_id[2]["result"]
+    assert 3 in by_id and "structuredContent" in by_id[3]["result"]
+    assert "python" in by_id[3]["result"]["structuredContent"]["stackNames"]

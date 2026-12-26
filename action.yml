@@ -1,0 +1,72 @@
+name: "Verify Gate"
+description: "Deterministic verification gate blocking AI test-weakening, secret leaks, and rule violations."
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  root:
+    description: "Repository root directory"
+    required: false
+    default: "."
+  mode:
+    description: "Anchor mode: committed | staged | working"
+    required: false
+    default: "committed"
+  changed:
+    description: "Base git ref for committed mode (e.g. origin/main)"
+    required: false
+    default: "HEAD~1"
+  rules-dir:
+    description: "Optional custom/Pro rules directory"
+    required: false
+    default: ""
+  strict:
+    description: "Fail workflow when verdict is blocked"
+    required: false
+    default: "true"
+  sarif-file:
+    description: "Optional SARIF output file path"
+    required: false
+    default: ""
+
+outputs:
+  verdict:
+    description: "Gate verdict (passed | with_fixes | blocked)"
+    value: ${{ steps.run-gate.outputs.verdict }}
+  sarif-file:
+    description: "Path to generated SARIF file (if requested)"
+    value: ${{ inputs.sarif-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install uv
+      uses: astral-sh/setup-uv@v5
+
+    - name: Run verify-gate
+      id: run-gate
+      shell: bash
+      env:
+        VG_ROOT: ${{ inputs.root }}
+        VG_MODE: ${{ inputs.mode }}
+        VG_CHANGED: ${{ inputs.changed }}
+        VG_RULES_DIR: ${{ inputs.rules-dir }}
+        VG_STRICT: ${{ inputs.strict }}
+        VG_SARIF: ${{ inputs.sarif-file }}
+      run: |
+        ARGS=(review --root "$VG_ROOT" --mode "$VG_MODE")
+        if [ "$VG_MODE" = "committed" ]; then
+          ARGS+=(--changed "$VG_CHANGED")
+        fi
+        if [ -n "$VG_RULES_DIR" ]; then
+          ARGS+=(--rules-dir "$VG_RULES_DIR")
+        fi
+        if [ "$VG_STRICT" = "true" ]; then
+          ARGS+=(--strict)
+        fi
+        if [ -n "$VG_SARIF" ]; then
+          uvx --from verify-gate verify-gate "${ARGS[@]}" --format sarif --out "$VG_SARIF"
+        else
+          uvx --from verify-gate verify-gate "${ARGS[@]}"
+        fi

@@ -231,3 +231,81 @@ def render_report(anchors: dict[str, Any], result: dict[str, Any]) -> str:
             lines.append(f"  - 出处：`{c.get('citation')}`")
         lines.append("")
     return "\n".join(lines)
+
+
+_SARIF_LEVEL = {
+    "blocker": "error",
+    "high": "error",
+    "medium": "warning",
+    "low": "note",
+    "nit": "note",
+    "fyi": "note",
+}
+
+
+def render_sarif(review_result: dict[str, Any]) -> dict[str, Any]:
+    """Render review findings as a SARIF 2.1.0 document for GitHub Code Scanning / PR annotations."""
+    rules_by_id: dict[str, dict[str, Any]] = {}
+    sarif_results: list[dict[str, Any]] = []
+
+    for entry in review_result.get("confirmed") or []:
+        rule_id = str(entry.get("ruleId") or "VERIFY-GATE")
+        sev = str(entry.get("severity") or "medium")
+        level = _SARIF_LEVEL.get(sev, "warning")
+        title = str(entry.get("title") or entry.get("desc") or rule_id)
+        citation = str(entry.get("citation") or "")
+        look_for = str(entry.get("lookFor") or "")
+
+        if rule_id not in rules_by_id:
+            rules_by_id[rule_id] = {
+                "id": rule_id,
+                "shortDescription": {"text": title},
+                "help": {"text": f"Citation: {citation}\n{look_for}".strip()},
+                "defaultConfiguration": {"level": level},
+            }
+
+        locations = [
+            {
+                "physicalLocation": {
+                    "artifactLocation": {"uri": str(entry.get("file") or ""), "uriBaseId": "%SRCROOT%"},
+                    "region": {"startLine": max(1, int(entry.get("line") or 1))},
+                }
+            }
+        ]
+        for rel in entry.get("relatedLocations") or []:
+            locations.append(
+                {
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": str(rel.get("file") or ""), "uriBaseId": "%SRCROOT%"},
+                        "region": {"startLine": max(1, int(rel.get("line") or 1))},
+                    }
+                }
+            )
+
+        sarif_results.append(
+            {
+                "ruleId": rule_id,
+                "level": level,
+                "message": {"text": f"{title} ({citation})" if citation else title},
+                "locations": locations,
+                "properties": {"severity": sev, "citation": citation},
+            }
+        )
+
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "verify-gate",
+                        "informationUri": "https://github.com/Somnira/verify-gate",
+                        "rules": list(rules_by_id.values()),
+                    }
+                },
+                "results": sarif_results,
+            }
+        ],
+    }
+
