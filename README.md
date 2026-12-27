@@ -6,7 +6,7 @@
 
 <!-- mcp-name: io.github.Somnira/verify-gate -->
 
-![verify-gate terminal demo](docs/demo.png)
+![verify-gate terminal demo](https://raw.githubusercontent.com/Somnira/verify-gate/main/docs/demo.png)
 
 ## Why `verify-gate`?
 
@@ -111,7 +111,7 @@ uv run mcp dev src/verify_gate/mcp_server.py
 
 ## Community (MIT) vs. Pro Rule Packs
 
-The MIT core engine is complete and unrestricted; external rule packs plug straight in via `--rules-dir`, `.verify-gate.toml`, or `entry_points("vgate.scanners")`. See [the rule schema](src/verify_gate/rules/_schema.md) to author your own rules.
+The MIT core engine is complete and unrestricted; external rule packs plug straight in via `--rules-dir`, `.verify-gate.toml`, or `entry_points("vgate.scanners")`. See [the rule schema](https://github.com/Somnira/verify-gate/blob/main/src/verify_gate/rules/_schema.md) to author your own rules.
 
 | Capability | Community Core (MIT) | Pro Rule Packs & CI Presets (One-Time Buyout) |
 |---|---|---|
@@ -127,4 +127,4 @@ The MIT core engine is complete and unrestricted; external rule packs plug strai
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/Somnira/verify-gate/blob/main/LICENSE).
