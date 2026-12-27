@@ -28,20 +28,20 @@ uv venv && uv pip install -e ".[dev]"
 .venv/bin/python examples/broken-ai-pr/run_demo.py
 ```
 
-### 2. Zero-Install CLI (`uvx`)
+### 2. Zero-Install CLI (`uvx` / `pip install mcp-verify-gate`)
 
 ```bash
 # Detect project tech stacks (read-only)
-uvx verify-gate detect --root .
+uvx mcp-verify-gate detect --root .
 
 # Gate uncommitted changes (including untracked files; exits 1 if blocked)
-uvx verify-gate review --root . --mode working --strict
+uvx mcp-verify-gate review --root . --mode working --strict
 
 # Gate committed branch diff against main and export SARIF 2.1.0
-uvx verify-gate review --root . --mode committed --changed main --format sarif --out verify-gate.sarif --strict
+uvx mcp-verify-gate review --root . --mode committed --changed main --format sarif --out verify-gate.sarif --strict
 
 # Validate custom / Pro Markdown rules
-uvx verify-gate rules check --rules-dir ./my-rules
+uvx mcp-verify-gate rules check --rules-dir ./my-rules
 ```
 
 ### 3. Project Config (`.verify-gate.toml`)
@@ -77,9 +77,9 @@ repos:
 
 ---
 
-## MCP Server Usage (`verify-gate mcp` / `vgate-mcp`)
+## MCP Server Usage (`mcp-verify-gate mcp` / `vgate-mcp`)
 
-> **SDK v2 & stdio Note:** Built on `mcp[skills]>=2.4.1,<3` (`MCPServer`, not `FastMCP`). Never writes logs to `stdout` (all diagnostics go to `stderr` so JSON-RPC over `stdio` stays intact).
+> **SDK v2 & stdio Note:** Published on PyPI as `mcp-verify-gate` (CLI entrypoints: `mcp-verify-gate`, `verify-gate`, `vgate`, `vgate-mcp`). Built on `mcp[skills]>=2.4.1,<3` (`MCPServer`, not `FastMCP`). Never writes logs to `stdout` (all diagnostics go to `stderr` so JSON-RPC over `stdio` stays intact).
 
 Add to your MCP client config (Claude Code, Cursor, Antigravity, Codex, etc.):
 
@@ -88,7 +88,7 @@ Add to your MCP client config (Claude Code, Cursor, Antigravity, Codex, etc.):
   "mcpServers": {
     "verify-gate": {
       "command": "uvx",
-      "args": ["verify-gate", "mcp"]
+      "args": ["mcp-verify-gate", "mcp"]
     }
   }
 }

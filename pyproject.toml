@@ -3,7 +3,7 @@ requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
 [project]
-name = "verify-gate"
+name = "mcp-verify-gate"
 version = "0.1.0"
 description = "Deterministic verification gate CLI and MCP/Skill server for AI coding agents"
 readme = "README.md"
@@ -42,6 +42,7 @@ dev = [
 ]
 
 [project.scripts]
+mcp-verify-gate = "verify_gate.cli:main"
 verify-gate = "verify_gate.cli:main"
 vgate = "verify_gate.cli:main"
 vgate-mcp = "verify_gate.mcp_server:main"
